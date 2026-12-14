@@ -4,7 +4,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -30,8 +30,8 @@ jobs:
                   applicationId 'com.gabz.clicker'
                   minSdk 26
                   targetSdk 34
-                  versionCode 1
-                  versionName '1.0'
+                  versionCode 2
+                  versionName '2.0'
               }
           }
           EOF
@@ -93,85 +93,178 @@ jobs:
           import android.accessibilityservice.AccessibilityService;
           import android.accessibilityservice.GestureDescription;
           import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.graphics.Color;
           import android.graphics.Path;
           import android.graphics.PixelFormat;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Build;
           import android.os.Handler;
           import android.os.Looper;
           import android.view.Gravity;
           import android.view.KeyEvent;
           import android.view.MotionEvent;
+          import android.view.View;
           import android.view.WindowManager;
+          import android.view.WindowManager.LayoutParams;
           import android.view.accessibility.AccessibilityEvent;
           import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
 
           public class ClickService extends AccessibilityService {
-              // x1, y1, x2, y2, duree en ms
-              static final int[][] ACTIONS = {
-                  {415, 2080, 415, 2080, 20},
-                  {513, 2067, 513, 2067, 20},
-                  {588, 2098, 588, 2098, 20},
-                  {657, 2109, 657, 2109, 20},
-                  {213, 2222, 280, 1862, 300}
+              static final int[][] DEPART = {
+                  {415, 2080}, {513, 2067}, {588, 2098}, {657, 2109},
+                  {213, 2222}, {280, 1862}
               };
+              static final String[] NOMS = {"1", "2", "3", "4", "5", "\u25B2"};
               static final int DELAI = 40;
+              static final int ARRET_AUTO = 5 * 60 * 1000;
 
               final Handler handler = new Handler(Looper.getMainLooper());
+              final TextView[] dots = new TextView[6];
+              final LayoutParams[] places = new LayoutParams[6];
+              final int[][] actions = new int[5][];
               WindowManager wm;
-              Button button;
-              boolean running;
-              int index, session;
+              LinearLayout bar;
+              Button start;
+              boolean running, hidden;
+              int index, session, size;
 
               @Override
               protected void onServiceConnected() {
                   wm = (WindowManager) getSystemService(WINDOW_SERVICE);
-                  button = new Button(this);
-                  button.setText("START");
+                  SharedPreferences prefs = getSharedPreferences("points", MODE_PRIVATE);
+                  size = (int) (30 * getResources().getDisplayMetrics().density);
 
-                  WindowManager.LayoutParams p = new WindowManager.LayoutParams(
-                      WindowManager.LayoutParams.WRAP_CONTENT,
-                      WindowManager.LayoutParams.WRAP_CONTENT,
-                      WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                      PixelFormat.TRANSLUCENT);
-                  p.gravity = Gravity.TOP | Gravity.START;
+                  for (int i = 0; i < 6; i++) {
+                      final int n = i;
+                      TextView d = new TextView(this);
+                      d.setText(NOMS[i]);
+                      d.setTextColor(Color.WHITE);
+                      d.setGravity(Gravity.CENTER);
+                      GradientDrawable rond = new GradientDrawable();
+                      rond.setShape(GradientDrawable.OVAL);
+                      rond.setColor(0x99E53935);
+                      rond.setStroke(3, Color.WHITE);
+                      d.setBackground(rond);
+                      LayoutParams p = window(size, size);
+                      p.x = prefs.getInt("x" + i, DEPART[i][0]) - size / 2;
+                      p.y = prefs.getInt("y" + i, DEPART[i][1]) - size / 2;
+                      drag(d, d, p, () -> {
+                          int[] c = centre(n);
+                          prefs.edit().putInt("x" + n, c[0]).putInt("y" + n, c[1]).apply();
+                      });
+                      dots[i] = d;
+                      places[i] = p;
+                      wm.addView(d, p);
+                  }
+
+                  bar = new LinearLayout(this);
+                  bar.setBackgroundColor(0xEE212121);
+                  bar.setPadding(8, 8, 8, 8);
+                  bar.setGravity(Gravity.CENTER_VERTICAL);
+
+                  TextView handle = new TextView(this);
+                  handle.setText("\u2630");
+                  handle.setTextSize(24);
+                  handle.setTextColor(Color.WHITE);
+                  handle.setPadding(24, 16, 24, 16);
+
+                  start = new Button(this);
+                  start.setText("START");
+                  start.setTextColor(Color.WHITE);
+                  start.setBackgroundColor(0xFF2E7D32);
+                  start.setOnClickListener(v -> setRunning(!running));
+
+                  Button eye = new Button(this);
+                  eye.setText("Points");
+                  eye.setOnClickListener(v -> {
+                      if (running) return;
+                      hidden = !hidden;
+                      for (TextView d : dots) d.setVisibility(hidden ? View.INVISIBLE : View.VISIBLE);
+                  });
+
+                  bar.addView(handle);
+                  bar.addView(start);
+                  bar.addView(eye);
+                  LayoutParams p = window(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
                   p.x = 30;
                   p.y = 300;
+                  drag(handle, bar, p, () -> { });
+                  wm.addView(bar, p);
+              }
 
+              LayoutParams window(int w, int h) {
+                  LayoutParams p = new LayoutParams(w, h,
+                      LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                      LayoutParams.FLAG_NOT_FOCUSABLE | LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                          | LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                      PixelFormat.TRANSLUCENT);
+                  p.gravity = Gravity.TOP | Gravity.START;
+                  if (Build.VERSION.SDK_INT >= 28) {
+                      p.layoutInDisplayCutoutMode = LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                  }
+                  return p;
+              }
+
+              void drag(View touch, View win, LayoutParams p, Runnable fin) {
                   final float[] s = new float[4];
-                  final boolean[] moved = new boolean[1];
-                  button.setOnTouchListener((v, e) -> {
+                  touch.setOnTouchListener((v, e) -> {
                       if (e.getAction() == MotionEvent.ACTION_DOWN) {
                           s[0] = e.getRawX(); s[1] = e.getRawY();
                           s[2] = p.x; s[3] = p.y;
-                          moved[0] = false;
                       } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
-                          float dx = e.getRawX() - s[0], dy = e.getRawY() - s[1];
-                          if (Math.abs(dx) > 25 || Math.abs(dy) > 25) moved[0] = true;
-                          if (moved[0]) {
-                              p.x = (int) (s[2] + dx);
-                              p.y = (int) (s[3] + dy);
-                              wm.updateViewLayout(button, p);
-                          }
-                      } else if (e.getAction() == MotionEvent.ACTION_UP && !moved[0]) {
-                          setRunning(!running);
+                          p.x = (int) (s[2] + e.getRawX() - s[0]);
+                          p.y = (int) (s[3] + e.getRawY() - s[1]);
+                          wm.updateViewLayout(win, p);
+                      } else if (e.getAction() == MotionEvent.ACTION_UP) {
+                          win.post(fin);
                       }
                       return true;
                   });
-                  wm.addView(button, p);
+              }
+
+              int[] centre(int i) {
+                  int[] c = new int[2];
+                  dots[i].getLocationOnScreen(c);
+                  c[0] = Math.max(1, c[0] + size / 2);
+                  c[1] = Math.max(1, c[1] + size / 2);
+                  return c;
               }
 
               void setRunning(boolean on) {
                   running = on;
                   session++;
                   index = 0;
-                  button.setText(on ? "STOP" : "START");
-                  if (on) next(session);
+                  handler.removeCallbacksAndMessages(null);
+                  if (on) {
+                      for (int i = 0; i < 4; i++) {
+                          int[] c = centre(i);
+                          actions[i] = new int[]{c[0], c[1], c[0], c[1], 20};
+                      }
+                      int[] a = centre(4), b = centre(5);
+                      actions[4] = new int[]{a[0], a[1], b[0], b[1], 300};
+                  }
+                  start.setText(on ? "STOP" : "START");
+                  start.setBackgroundColor(on ? 0xFFC62828 : 0xFF2E7D32);
+                  for (int i = 0; i < 6; i++) {
+                      if (on) places[i].flags |= LayoutParams.FLAG_NOT_TOUCHABLE;
+                      else places[i].flags &= ~LayoutParams.FLAG_NOT_TOUCHABLE;
+                      dots[i].setAlpha(on ? 0.4f : 1f);
+                      wm.updateViewLayout(dots[i], places[i]);
+                  }
+                  if (on) {
+                      final int s = session;
+                      handler.postDelayed(() -> next(s), 300);
+                      handler.postDelayed(() -> setRunning(false), ARRET_AUTO);
+                  }
               }
 
               void next(int s) {
                   if (!running || s != session) return;
-                  int[] a = ACTIONS[index];
-                  index = (index + 1) % ACTIONS.length;
+                  int[] a = actions[index];
+                  index = (index + 1) % actions.length;
                   Path path = new Path();
                   path.moveTo(a[0], a[1]);
                   if (a[0] != a[2] || a[1] != a[3]) path.lineTo(a[2], a[3]);
@@ -203,8 +296,12 @@ jobs:
               @Override
               public boolean onUnbind(Intent intent) {
                   running = false;
-                  if (button != null) wm.removeView(button);
-                  button = null;
+                  handler.removeCallbacksAndMessages(null);
+                  if (bar != null) {
+                      wm.removeView(bar);
+                      for (TextView d : dots) wm.removeView(d);
+                      bar = null;
+                  }
                   return false;
               }
 
