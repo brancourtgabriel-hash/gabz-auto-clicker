@@ -30,8 +30,8 @@ jobs:
                   applicationId 'com.gabz.clicker'
                   minSdk 26
                   targetSdk 34
-                  versionCode 2
-                  versionName '2.0'
+                  versionCode 3
+                  versionName '3.0'
               }
           }
           EOF
@@ -79,9 +79,11 @@ jobs:
               protected void onCreate(Bundle state) {
                   super.onCreate(state);
                   Button b = new Button(this);
-                  b.setText("Activer GABZ Auto Clicker");
-                  b.setOnClickListener(v ->
-                      startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+                  b.setText("Activer ou rouvrir la barre");
+                  b.setOnClickListener(v -> {
+                      if (ClickService.instance != null) ClickService.instance.show();
+                      else startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                  });
                   setContentView(b);
               }
           }
@@ -94,7 +96,9 @@ jobs:
           import android.accessibilityservice.GestureDescription;
           import android.content.Intent;
           import android.content.SharedPreferences;
+          import android.graphics.Canvas;
           import android.graphics.Color;
+          import android.graphics.Paint;
           import android.graphics.Path;
           import android.graphics.PixelFormat;
           import android.graphics.drawable.GradientDrawable;
@@ -108,98 +112,144 @@ jobs:
           import android.view.WindowManager;
           import android.view.WindowManager.LayoutParams;
           import android.view.accessibility.AccessibilityEvent;
-          import android.widget.Button;
           import android.widget.LinearLayout;
           import android.widget.TextView;
+          import android.widget.Toast;
+          import java.util.ArrayList;
+          import java.util.List;
 
           public class ClickService extends AccessibilityService {
-              static final int[][] DEPART = {
-                  {415, 2080}, {513, 2067}, {588, 2098}, {657, 2109},
-                  {213, 2222}, {280, 1862}
-              };
-              static final String[] NOMS = {"1", "2", "3", "4", "5", "\u25B2"};
-              static final int DELAI = 40;
+              static ClickService instance;
+              static final int PLAY = 0, PLUS = 1, MOVE = 2, SAVE = 3,
+                  GEAR = 4, EYE = 5, CLOSE = 6, FOLD = 7;
+              static final int[] DELAIS = {40, 100, 250, 500, 1000};
               static final int ARRET_AUTO = 5 * 60 * 1000;
+              static final String DEPART =
+                  "c,415,2080;c,513,2067;c,588,2098;c,657,2109;s,213,2222,280,1862";
+
+              static class Dot {
+                  TextView v;
+                  LayoutParams p;
+              }
 
               final Handler handler = new Handler(Looper.getMainLooper());
-              final TextView[] dots = new TextView[6];
-              final LayoutParams[] places = new LayoutParams[6];
-              final int[][] actions = new int[5][];
+              final List<Dot[]> actions = new ArrayList<>();
+              final List<int[]> plan = new ArrayList<>();
               WindowManager wm;
+              SharedPreferences prefs;
               LinearLayout bar;
-              Button start;
-              boolean running, hidden;
-              int index, session, size;
+              Icon play;
+              boolean running, hidden, folded;
+              int index, session, speed;
 
               @Override
               protected void onServiceConnected() {
+                  instance = this;
                   wm = (WindowManager) getSystemService(WINDOW_SERVICE);
-                  SharedPreferences prefs = getSharedPreferences("points", MODE_PRIVATE);
-                  size = (int) (30 * getResources().getDisplayMetrics().density);
+                  prefs = getSharedPreferences("points", MODE_PRIVATE);
+                  speed = prefs.getInt("speed", 0);
+                  show();
+              }
 
-                  for (int i = 0; i < 6; i++) {
-                      final int n = i;
-                      TextView d = new TextView(this);
-                      d.setText(NOMS[i]);
-                      d.setTextColor(Color.WHITE);
-                      d.setGravity(Gravity.CENTER);
-                      GradientDrawable rond = new GradientDrawable();
-                      rond.setShape(GradientDrawable.OVAL);
-                      rond.setColor(0x99E53935);
-                      rond.setStroke(3, Color.WHITE);
-                      d.setBackground(rond);
-                      LayoutParams p = window(size, size);
-                      p.x = prefs.getInt("x" + i, DEPART[i][0]) - size / 2;
-                      p.y = prefs.getInt("y" + i, DEPART[i][1]) - size / 2;
-                      drag(d, d, p, () -> {
-                          int[] c = centre(n);
-                          prefs.edit().putInt("x" + n, c[0]).putInt("y" + n, c[1]).apply();
-                      });
-                      dots[i] = d;
-                      places[i] = p;
-                      wm.addView(d, p);
+              int dp(int v) {
+                  return (int) (v * getResources().getDisplayMetrics().density);
+              }
+
+              void toast(String s) {
+                  Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+              }
+
+              void show() {
+                  if (bar != null) return;
+                  hidden = false;
+                  folded = false;
+                  for (String item : prefs.getString("scenario", DEPART).split(";")) {
+                      if (item.isEmpty()) continue;
+                      String[] t = item.split(",");
+                      int x = Integer.parseInt(t[1]), y = Integer.parseInt(t[2]);
+                      if (t[0].equals("c")) {
+                          addClick(x, y);
+                      } else {
+                          Dot a = dot("D", x, y);
+                          Dot b = dot("F", Integer.parseInt(t[3]), Integer.parseInt(t[4]));
+                          actions.add(new Dot[]{a, b});
+                      }
                   }
 
                   bar = new LinearLayout(this);
-                  bar.setBackgroundColor(0xEE212121);
-                  bar.setPadding(8, 8, 8, 8);
-                  bar.setGravity(Gravity.CENTER_VERTICAL);
-
-                  TextView handle = new TextView(this);
-                  handle.setText("\u2630");
-                  handle.setTextSize(24);
-                  handle.setTextColor(Color.WHITE);
-                  handle.setPadding(24, 16, 24, 16);
-
-                  start = new Button(this);
-                  start.setText("START");
-                  start.setTextColor(Color.WHITE);
-                  start.setBackgroundColor(0xFF2E7D32);
-                  start.setOnClickListener(v -> setRunning(!running));
-
-                  Button eye = new Button(this);
-                  eye.setText("Points");
-                  eye.setOnClickListener(v -> {
-                      if (running) return;
-                      hidden = !hidden;
-                      for (TextView d : dots) d.setVisibility(hidden ? View.INVISIBLE : View.VISIBLE);
-                  });
-
-                  bar.addView(handle);
-                  bar.addView(start);
-                  bar.addView(eye);
+                  bar.setOrientation(LinearLayout.VERTICAL);
+                  bar.setPadding(dp(2), dp(4), dp(2), dp(4));
+                  GradientDrawable fond = new GradientDrawable();
+                  fond.setColor(0xCC000000);
+                  fond.setCornerRadius(dp(14));
+                  fond.setStroke(dp(1), 0x99FFFFFF);
+                  bar.setBackground(fond);
+                  for (int i = PLAY; i <= FOLD; i++) {
+                      Icon icon = new Icon(i);
+                      if (i == PLAY) play = icon;
+                      bar.addView(icon, new LinearLayout.LayoutParams(dp(40), dp(40)));
+                  }
                   LayoutParams p = window(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-                  p.x = 30;
-                  p.y = 300;
-                  drag(handle, bar, p, () -> { });
+                  p.x = 0;
+                  p.y = dp(60);
+                  drag(bar.getChildAt(MOVE), bar, p);
+                  bar.getChildAt(PLUS).setOnLongClickListener(v -> {
+                      removeLast();
+                      return true;
+                  });
                   wm.addView(bar, p);
+              }
+
+              void hide() {
+                  if (bar == null) return;
+                  setRunning(false);
+                  wm.removeView(bar);
+                  for (Dot[] a : actions) for (Dot d : a) wm.removeView(d.v);
+                  actions.clear();
+                  bar = null;
+              }
+
+              void addClick(int x, int y) {
+                  actions.add(new Dot[]{dot(String.valueOf(actions.size() + 1), x, y)});
+              }
+
+              Dot dot(String label, int x, int y) {
+                  Dot d = new Dot();
+                  d.v = new TextView(this);
+                  d.v.setText(label);
+                  d.v.setTextColor(Color.WHITE);
+                  d.v.setGravity(Gravity.CENTER);
+                  GradientDrawable rond = new GradientDrawable();
+                  rond.setShape(GradientDrawable.OVAL);
+                  rond.setColor(0x99000000);
+                  rond.setStroke(dp(2), Color.WHITE);
+                  d.v.setBackground(rond);
+                  d.p = window(dp(30), dp(30));
+                  d.p.x = x - dp(30) / 2;
+                  d.p.y = y - dp(30) / 2;
+                  drag(d.v, d.v, d.p);
+                  wm.addView(d.v, d.p);
+                  return d;
+              }
+
+              void removeLast() {
+                  if (running || actions.isEmpty()) return;
+                  for (Dot d : actions.remove(actions.size() - 1)) wm.removeView(d.v);
+                  toast("Dernier point enlev\u00E9");
+              }
+
+              int[] centre(Dot d) {
+                  int[] c = new int[2];
+                  d.v.getLocationOnScreen(c);
+                  c[0] = Math.max(1, c[0] + dp(30) / 2);
+                  c[1] = Math.max(1, c[1] + dp(30) / 2);
+                  return c;
               }
 
               LayoutParams window(int w, int h) {
                   LayoutParams p = new LayoutParams(w, h,
                       LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                      LayoutParams.FLAG_NOT_FOCUSABLE | LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                          | LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                      LayoutParams.FLAG_NOT_FOCUSABLE | LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                       PixelFormat.TRANSLUCENT);
                   p.gravity = Gravity.TOP | Gravity.START;
                   if (Build.VERSION.SDK_INT >= 28) {
@@ -208,52 +258,94 @@ jobs:
                   return p;
               }
 
-              void drag(View touch, View win, LayoutParams p, Runnable fin) {
+              void drag(View touch, View win, LayoutParams p) {
                   final float[] s = new float[4];
+                  final int[] l = new int[2];
                   touch.setOnTouchListener((v, e) -> {
                       if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                          win.getLocationOnScreen(l);
                           s[0] = e.getRawX(); s[1] = e.getRawY();
-                          s[2] = p.x; s[3] = p.y;
+                          s[2] = l[0]; s[3] = l[1];
                       } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
                           p.x = (int) (s[2] + e.getRawX() - s[0]);
                           p.y = (int) (s[3] + e.getRawY() - s[1]);
                           wm.updateViewLayout(win, p);
-                      } else if (e.getAction() == MotionEvent.ACTION_UP) {
-                          win.post(fin);
                       }
                       return true;
                   });
               }
 
-              int[] centre(int i) {
-                  int[] c = new int[2];
-                  dots[i].getLocationOnScreen(c);
-                  c[0] = Math.max(1, c[0] + size / 2);
-                  c[1] = Math.max(1, c[1] + size / 2);
-                  return c;
+              void press(int type) {
+                  if (type == PLAY) {
+                      setRunning(!running);
+                  } else if (type == CLOSE) {
+                      hide();
+                      toast("Ouvre l'appli pour rouvrir la barre");
+                  } else if (type == FOLD) {
+                      folded = !folded;
+                      for (int i = PLUS; i < FOLD; i++) {
+                          bar.getChildAt(i).setVisibility(folded ? View.GONE : View.VISIBLE);
+                      }
+                      bar.getChildAt(FOLD).invalidate();
+                  } else if (type == GEAR) {
+                      speed = (speed + 1) % DELAIS.length;
+                      prefs.edit().putInt("speed", speed).apply();
+                      toast("D\u00E9lai : " + DELAIS[speed] + " ms");
+                  } else if (running) {
+                      toast("Appuie d'abord sur stop");
+                  } else if (type == PLUS) {
+                      setHidden(false);
+                      int w = getResources().getDisplayMetrics().widthPixels;
+                      int h = getResources().getDisplayMetrics().heightPixels;
+                      addClick(w / 2 + dp(32) * (actions.size() % 3 - 1), h / 2);
+                  } else if (type == SAVE) {
+                      save();
+                  } else if (type == EYE) {
+                      setHidden(!hidden);
+                  }
+              }
+
+              void setHidden(boolean h) {
+                  hidden = h;
+                  for (Dot[] a : actions) {
+                      for (Dot d : a) d.v.setVisibility(h ? View.INVISIBLE : View.VISIBLE);
+                  }
+              }
+
+              void save() {
+                  StringBuilder s = new StringBuilder();
+                  for (Dot[] a : actions) {
+                      s.append(a.length == 1 ? "c" : "s");
+                      for (Dot d : a) {
+                          int[] c = centre(d);
+                          s.append(",").append(c[0]).append(",").append(c[1]);
+                      }
+                      s.append(";");
+                  }
+                  prefs.edit().putString("scenario", s.toString()).apply();
+                  toast("Points enregistr\u00E9s");
               }
 
               void setRunning(boolean on) {
+                  if (on && actions.isEmpty()) return;
                   running = on;
                   session++;
                   index = 0;
                   handler.removeCallbacksAndMessages(null);
-                  if (on) {
-                      for (int i = 0; i < 4; i++) {
-                          int[] c = centre(i);
-                          actions[i] = new int[]{c[0], c[1], c[0], c[1], 20};
+                  plan.clear();
+                  for (Dot[] a : actions) {
+                      if (on) {
+                          int[] d = centre(a[0]), f = centre(a[a.length - 1]);
+                          plan.add(new int[]{d[0], d[1], f[0], f[1], a.length == 1 ? 20 : 300});
                       }
-                      int[] a = centre(4), b = centre(5);
-                      actions[4] = new int[]{a[0], a[1], b[0], b[1], 300};
+                      for (Dot dot : a) {
+                          if (on) dot.p.flags |= LayoutParams.FLAG_NOT_TOUCHABLE;
+                          else dot.p.flags &= ~LayoutParams.FLAG_NOT_TOUCHABLE;
+                          dot.v.setAlpha(on ? 0.4f : 1f);
+                          wm.updateViewLayout(dot.v, dot.p);
+                      }
                   }
-                  start.setText(on ? "STOP" : "START");
-                  start.setBackgroundColor(on ? 0xFFC62828 : 0xFF2E7D32);
-                  for (int i = 0; i < 6; i++) {
-                      if (on) places[i].flags |= LayoutParams.FLAG_NOT_TOUCHABLE;
-                      else places[i].flags &= ~LayoutParams.FLAG_NOT_TOUCHABLE;
-                      dots[i].setAlpha(on ? 0.4f : 1f);
-                      wm.updateViewLayout(dots[i], places[i]);
-                  }
+                  play.invalidate();
                   if (on) {
                       final int s = session;
                       handler.postDelayed(() -> next(s), 300);
@@ -263,8 +355,8 @@ jobs:
 
               void next(int s) {
                   if (!running || s != session) return;
-                  int[] a = actions[index];
-                  index = (index + 1) % actions.length;
+                  int[] a = plan.get(index);
+                  index = (index + 1) % plan.size();
                   Path path = new Path();
                   path.moveTo(a[0], a[1]);
                   if (a[0] != a[2] || a[1] != a[3]) path.lineTo(a[2], a[3]);
@@ -281,7 +373,68 @@ jobs:
               }
 
               void later(int s) {
-                  handler.postDelayed(() -> next(s), DELAI);
+                  handler.postDelayed(() -> next(s), DELAIS[speed]);
+              }
+
+              class Icon extends View {
+                  final int type;
+                  final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+                  Icon(int type) {
+                      super(ClickService.this);
+                      this.type = type;
+                      setOnClickListener(v -> press(type));
+                  }
+
+                  @Override
+                  protected void onDraw(Canvas c) {
+                      c.scale(getWidth() / 44f, getHeight() / 44f);
+                      paint.setColor(type == PLAY && running ? 0xFFFF5252 : Color.WHITE);
+                      paint.setStyle(Paint.Style.STROKE);
+                      paint.setStrokeWidth(2.5f);
+                      paint.setStrokeCap(Paint.Cap.ROUND);
+                      paint.setStrokeJoin(Paint.Join.ROUND);
+                      Path p = new Path();
+                      if (type == PLAY) {
+                          if (running) {
+                              paint.setStyle(Paint.Style.FILL);
+                              c.drawRect(14, 14, 30, 30, paint);
+                          } else {
+                              p.moveTo(15, 11); p.lineTo(33, 22); p.lineTo(15, 33); p.close();
+                          }
+                      } else if (type == PLUS) {
+                          c.drawCircle(22, 22, 12, paint);
+                          c.drawLine(16, 22, 28, 22, paint);
+                          c.drawLine(22, 16, 22, 28, paint);
+                      } else if (type == MOVE) {
+                          for (int y = 15; y <= 29; y += 7) c.drawLine(12, y, 32, y, paint);
+                      } else if (type == SAVE) {
+                          p.moveTo(11, 11); p.lineTo(28, 11); p.lineTo(33, 16);
+                          p.lineTo(33, 33); p.lineTo(11, 33); p.close();
+                          c.drawRect(16, 23, 28, 33, paint);
+                          c.drawLine(16, 16, 25, 16, paint);
+                      } else if (type == GEAR) {
+                          c.drawCircle(22, 22, 4, paint);
+                          c.drawCircle(22, 22, 9.5f, paint);
+                          paint.setStrokeWidth(4);
+                          for (int i = 0; i < 8; i++) {
+                              c.drawLine(22, 9.5f, 22, 12, paint);
+                              c.rotate(45, 22, 22);
+                          }
+                      } else if (type == EYE) {
+                          p.moveTo(9, 22); p.quadTo(22, 8, 35, 22); p.quadTo(22, 36, 9, 22);
+                          c.drawCircle(22, 22, 4, paint);
+                      } else if (type == CLOSE) {
+                          c.drawCircle(22, 22, 12, paint);
+                          c.drawLine(17, 17, 27, 27, paint);
+                          c.drawLine(27, 17, 17, 27, paint);
+                      } else {
+                          if (folded) c.rotate(180, 22, 22);
+                          p.moveTo(13, 22); p.lineTo(22, 14); p.lineTo(31, 22);
+                          p.moveTo(13, 31); p.lineTo(22, 23); p.lineTo(31, 31);
+                      }
+                      c.drawPath(p, paint);
+                  }
               }
 
               @Override
@@ -295,13 +448,8 @@ jobs:
 
               @Override
               public boolean onUnbind(Intent intent) {
-                  running = false;
-                  handler.removeCallbacksAndMessages(null);
-                  if (bar != null) {
-                      wm.removeView(bar);
-                      for (TextView d : dots) wm.removeView(d);
-                      bar = null;
-                  }
+                  hide();
+                  instance = null;
                   return false;
               }
 
@@ -315,6 +463,4 @@ jobs:
       - name: Construire
         run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
-        with:
-          name: GABZ-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+        wit
